@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
 import '../network/api_client.dart';
@@ -32,6 +33,14 @@ class DeleteAccountResult {
 class AccountDeletionService {
   static final _api = ApiClient.instance;
 
+  static Map<String, dynamic>? _errorBody(Object e) {
+    if (e is DioException && e.response?.data is Map) {
+      return Map<String, dynamic>.from(e.response!.data as Map);
+    }
+    return null;
+  }
+
+  /// GET /api/users/account/deletion-eligibility/
   static Future<DeleteAccountResult> checkDeletionEligibility() async {
     try {
       if (!AuthService.isAuthenticated()) {
@@ -41,25 +50,21 @@ class AccountDeletionService {
           errorCode: 'not_authenticated',
         );
       }
-
-      final response = await _api.get('/users/check-deletion-eligibility/');
-      final data = response.data;
-
-      if (data['is_vendor'] == true) {
+      final response = await _api.get('/users/account/deletion-eligibility/');
+      final data = Map<String, dynamic>.from(response.data as Map);
+      if (data['eligible'] != true) {
         return DeleteAccountResult(
           success: false,
-          message:
+          message: data['message']?.toString() ??
               'Cannot delete account while you have an active vendor account. '
               'Please contact support to close your vendor account first.',
-          errorCode: 'vendor_active',
-          isVendor: true,
+          errorCode: data['error_code']?.toString() ?? 'not_eligible',
+          isVendor: data['is_vendor'] == true,
         );
       }
-
       return DeleteAccountResult(
         success: true,
-        message: 'Your account is eligible for deletion.',
-        isVendor: false,
+        message: data['message']?.toString() ?? 'Your account is eligible for deletion.',
       );
     } catch (e) {
       debugPrint('Error checking deletion eligibility: $e');
@@ -71,7 +76,27 @@ class AccountDeletionService {
     }
   }
 
-  static Future<DeleteAccountResult> deleteAccount(String password) async {
+  /// Emails a one-time code to the signed-in user to confirm the deletion.
+  static Future<DeleteAccountResult> requestDeletionCode() async {
+    final email = AuthService.getUserEmail();
+    if (email == null || email.isEmpty) {
+      return DeleteAccountResult(success: false, message: 'Please log in again.', errorCode: 'not_authenticated');
+    }
+    try {
+      await _api.post('/users/request-otp/', data: {'email': email, 'purpose': 'login'});
+      return DeleteAccountResult(success: true, message: 'We sent a verification code to $email');
+    } catch (e) {
+      final body = _errorBody(e);
+      return DeleteAccountResult(
+        success: false,
+        message: body?['error']?.toString() ?? 'Could not send the code. Please try again.',
+        errorCode: 'code_not_sent',
+      );
+    }
+  }
+
+  /// POST /api/users/account/delete/ { code }
+  static Future<DeleteAccountResult> deleteAccount(String code) async {
     try {
       if (!AuthService.isAuthenticated()) {
         return DeleteAccountResult(
@@ -80,54 +105,40 @@ class AccountDeletionService {
           errorCode: 'not_authenticated',
         );
       }
-
-      final response = await _api.post(
-        '/users/delete-account/',
-        data: {'password': password},
-      );
-
-      final responseData = response.data as Map<String, dynamic>;
-
-      if (responseData['success'] == true) {
+      final response = await _api.post('/users/account/delete/', data: {'code': code});
+      final data = Map<String, dynamic>.from(response.data as Map);
+      if (data['success'] == true) {
+        await AuthService.clearSession();
         return DeleteAccountResult(
           success: true,
-          message: responseData['message'] ??
+          message: data['message']?.toString() ??
               'Your account has been successfully deleted. '
               'All personal information has been removed.',
         );
       }
-
       return DeleteAccountResult(
         success: false,
-        message: responseData['message'] ?? 'Account deletion failed',
-        errorCode: responseData['error'] ?? 'deletion_failed',
-        isVendor: responseData['error'] == 'vendor_active',
+        message: data['message']?.toString() ?? 'Account deletion failed',
+        errorCode: data['error']?.toString() ?? 'deletion_failed',
+        isVendor: data['error'] == 'vendor_active',
       );
     } catch (e) {
+      final body = _errorBody(e);
+      if (body != null) {
+        return DeleteAccountResult(
+          success: false,
+          message: body['message']?.toString() ?? 'Account deletion failed',
+          errorCode: body['error']?.toString() ?? 'deletion_failed',
+          isVendor: body['error'] == 'vendor_active',
+        );
+      }
       debugPrint('Error during account deletion: $e');
       return DeleteAccountResult(
         success: false,
-        message:
-            'An unexpected error occurred while deleting your account. '
+        message: 'An unexpected error occurred while deleting your account. '
             'Please try again or contact support.',
         errorCode: 'unknown_error',
       );
-    }
-  }
-
-  static Future<bool> verifyPassword(String password) async {
-    try {
-      if (!AuthService.isAuthenticated()) return false;
-
-      final response = await _api.post(
-        '/users/verify-password/',
-        data: {'password': password},
-      );
-
-      return response.data['verified'] == true;
-    } catch (e) {
-      debugPrint('Error verifying password: $e');
-      return false;
     }
   }
 

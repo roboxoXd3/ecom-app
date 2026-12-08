@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/services/account_deletion_service.dart';
@@ -13,11 +14,12 @@ class DeleteAccountScreen extends StatefulWidget {
 }
 
 class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
-  final _passwordController = TextEditingController();
+  final _codeController = TextEditingController();
   final _formKey = GlobalKey<FormState>();
   
   final RxBool _isLoading = false.obs;
-  final RxBool _passwordVisible = false.obs;
+  final RxBool _codeSent = false.obs;
+  final RxBool _sendingCode = false.obs;
   final RxBool _understandConsequences = false.obs;
   final RxBool _confirmDataDeletion = false.obs;
   final RxBool _isEligible = true.obs;
@@ -31,7 +33,7 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
 
   @override
   void dispose() {
-    _passwordController.dispose();
+    _codeController.dispose();
     super.dispose();
   }
 
@@ -44,6 +46,18 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
     _eligibilityMessage.value = result.message;
     
     _isLoading.value = false;
+  }
+
+  Future<void> _sendCode() async {
+    _sendingCode.value = true;
+    final result = await AccountDeletionService.requestDeletionCode();
+    _sendingCode.value = false;
+    if (result.success) {
+      _codeSent.value = true;
+      SnackbarUtils.showSuccess(result.message);
+    } else {
+      SnackbarUtils.showError(result.message);
+    }
   }
 
   Future<void> _handleDeleteAccount() async {
@@ -65,22 +79,8 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
     _isLoading.value = true;
 
     try {
-      // Verify password first
-      final passwordValid = await AccountDeletionService.verifyPassword(
-        _passwordController.text,
-      );
-
-      if (!passwordValid) {
-        _isLoading.value = false;
-        SnackbarUtils.showError(
-          'Incorrect password. Please try again.',
-        );
-        return;
-      }
-
-      // Proceed with deletion
       final result = await AccountDeletionService.deleteAccount(
-        _passwordController.text,
+        _codeController.text.trim(),
       );
 
       _isLoading.value = false;
@@ -326,34 +326,33 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
 
                 const SizedBox(height: 24),
 
-                // Password field
-                _buildSectionHeader('Enter Your Password to Confirm'),
+                // Email code confirmation (accounts have no password)
+                _buildSectionHeader('Confirm With a Code Sent to Your Email'),
+                Obx(
+                  () => OutlinedButton.icon(
+                    onPressed: !_isEligible.value || _sendingCode.value ? null : _sendCode,
+                    icon: const Icon(Icons.mark_email_read_outlined),
+                    label: Text(_codeSent.value ? 'Resend code' : 'Send verification code'),
+                  ),
+                ),
+                const SizedBox(height: 12),
                 TextFormField(
-                  controller: _passwordController,
+                  controller: _codeController,
                   enabled: _isEligible.value,
-                  obscureText: !_passwordVisible.value,
-                  decoration: InputDecoration(
-                    labelText: 'Password',
-                    hintText: 'Enter your password',
-                    prefixIcon: const Icon(Icons.lock_outline),
-                    suffixIcon: Obx(
-                      () => IconButton(
-                        icon: Icon(
-                          _passwordVisible.value
-                              ? Icons.visibility
-                              : Icons.visibility_off,
-                        ),
-                        onPressed: () => _passwordVisible.toggle(),
-                      ),
-                    ),
-                    border: const OutlineInputBorder(),
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(6),
+                  ],
+                  decoration: const InputDecoration(
+                    labelText: 'Verification code',
+                    hintText: 'Enter the 6-digit code',
+                    prefixIcon: Icon(Icons.pin_outlined),
+                    border: OutlineInputBorder(),
                   ),
                   validator: (value) {
-                    if (value == null || value.isEmpty) {
-                      return 'Please enter your password';
-                    }
-                    if (value.length < 6) {
-                      return 'Password must be at least 6 characters';
+                    if (value == null || value.trim().length < 4) {
+                      return 'Please enter the code we emailed you';
                     }
                     return null;
                   },

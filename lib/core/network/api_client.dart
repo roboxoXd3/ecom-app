@@ -54,6 +54,9 @@ class ApiClient {
           final path = options.path.toLowerCase();
           if (path.contains('/users/login') ||
               path.contains('/users/register') ||
+              path.contains('/users/request-otp') ||
+              path.contains('/users/verify-otp') ||
+              path.contains('/users/jwt/') ||
               path.contains('/users/token/refresh')) {
             return handler.next(options);
           }
@@ -89,6 +92,9 @@ class ApiClient {
           final isAuthEndpoint =
               path.contains('/users/login') ||
               path.contains('/users/register') ||
+              path.contains('/users/request-otp') ||
+              path.contains('/users/verify-otp') ||
+              path.contains('/users/jwt/') ||
               path.contains('/users/token/refresh');
 
           // Each request can be retried at most once after a token refresh.

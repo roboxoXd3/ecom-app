@@ -1,173 +1,79 @@
 import 'package:dio/dio.dart';
-import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import '../../../../core/network/api_client.dart';
 import '../../../../core/network/api_exception.dart';
 import '../../../../core/services/auth_service.dart';
 import '../../../../core/utils/snackbar_utils.dart';
-import '../screens/auth/login_screen.dart';
 import '../screens/home/home_screen.dart';
 import 'product_controller.dart';
 
+/// Email one-time-code authentication against the BeSmart Django API.
+///
+///   1. POST /api/users/request-otp/  { email, purpose }
+///   2. POST /api/users/verify-otp/   { email, code } -> access_token / refresh_token
+///
+/// Sign-up and sign-in are the same flow; sign-up also saves the full name.
+/// There are no passwords (and so no forgot/change-password).
 class AuthController extends GetxController {
   final _api = ApiClient.instance;
 
   final RxString fullName = ''.obs;
   final RxString email = ''.obs;
-  final RxString password = ''.obs;
-  final RxString confirmPassword = ''.obs;
+  final RxString code = ''.obs;
+  final RxBool codeSent = false.obs;
   final RxBool isLoading = false.obs;
-  final RxBool isPasswordVisible = false.obs;
-  final RxBool isConfirmPasswordVisible = false.obs;
   final RxString userName = ''.obs;
   final RxString userEmail = ''.obs;
 
-  void togglePasswordVisibility() => isPasswordVisible.toggle();
+  /// Call when an auth screen opens so a code sent from the other screen
+  /// doesn't leave this one on the code step.
+  void resetOtpState() {
+    codeSent.value = false;
+    code.value = '';
+  }
 
   // ---------------------------------------------------------------------------
-  // Register — POST /api/users/register/
+  // Step 1 — send a one-time code to the email
   // ---------------------------------------------------------------------------
-  Future<void> register() async {
-    if (fullName.value.isEmpty ||
-        email.value.isEmpty ||
-        password.value.isEmpty ||
-        confirmPassword.value.isEmpty) {
-      SnackbarUtils.showError('Please fill in all fields');
+  Future<void> sendCode({bool isSignup = false}) async {
+    final addr = email.value.trim();
+    if (isSignup && fullName.value.trim().isEmpty) {
+      SnackbarUtils.showError('Please enter your full name');
       return;
     }
-
-    if (!GetUtils.isEmail(email.value)) {
+    if (addr.isEmpty || !GetUtils.isEmail(addr)) {
       SnackbarUtils.showError('Please enter a valid email address');
-      return;
-    }
-
-    if (password.value.length < 6) {
-      SnackbarUtils.showError('Password must be at least 6 characters long');
-      return;
-    }
-
-    if (password.value != confirmPassword.value) {
-      SnackbarUtils.showError('Passwords do not match');
       return;
     }
 
     try {
       isLoading.value = true;
-
       await _api.post(
-        '/users/register/',
-        data: {
-          'email': email.value,
-          'password': password.value,
-          'first_name': fullName.value,
-        },
+        '/users/request-otp/',
+        data: {'email': addr, 'purpose': isSignup ? 'signup' : 'login'},
       );
-
-      fullName.value = '';
-      email.value = '';
-      password.value = '';
-      confirmPassword.value = '';
-      isLoading.value = false;
-
-      Get.dialog(
-        PopScope(
-          canPop: false,
-          child: AlertDialog(
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-            ),
-            contentPadding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
-            title: Row(
-              children: [
-                Icon(
-                  Icons.mark_email_unread_outlined,
-                  color: Get.theme.primaryColor,
-                  size: 24,
-                ),
-                const SizedBox(width: 10),
-                const Expanded(
-                  child: Text(
-                    'Verify Your Email',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                  ),
-                ),
-              ],
-            ),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: const [
-                  Text(
-                    'Account created successfully!',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-                  ),
-                  SizedBox(height: 12),
-                  Text(
-                    'We\'ve sent a verification link to your email.',
-                    style: TextStyle(fontSize: 14),
-                  ),
-                  SizedBox(height: 12),
-                  Text(
-                    '1. Check your email inbox\n2. Click the verification link\n3. Return here to sign in',
-                    style: TextStyle(fontSize: 13, height: 1.4),
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              Container(
-                margin: const EdgeInsets.fromLTRB(0, 20, 0, 0),
-                width: double.infinity,
-                child: TextButton(
-                  onPressed: () {
-                    Get.back();
-                    Get.off(() => const LoginScreen());
-                  },
-                  style: TextButton.styleFrom(
-                    backgroundColor: Get.theme.primaryColor,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 24,
-                      vertical: 14,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                  ),
-                  child: const Text('Got It!'),
-                ),
-              ),
-            ],
-          ),
-        ),
-        barrierDismissible: false,
-      );
+      codeSent.value = true;
+      code.value = '';
+      SnackbarUtils.showSuccess('We sent a verification code to $addr');
     } on DioException catch (e) {
-      final msg = _extractErrorMessage(e, fallback: 'Registration failed');
-      SnackbarUtils.showError(msg);
-    } catch (e) {
-      SnackbarUtils.showError('Registration failed: ${e.toString()}');
+      SnackbarUtils.showError(
+        _extractErrorMessage(e, fallback: 'Could not send the code'),
+      );
+    } catch (_) {
+      SnackbarUtils.showError('Could not send the code. Please try again.');
     } finally {
-      if (isLoading.value) isLoading.value = false;
+      isLoading.value = false;
     }
   }
 
   // ---------------------------------------------------------------------------
-  // Login — POST /api/users/login/
-  // Backend returns tokens at the top level:
-  //   { message, user, access_token, refresh_token, token_type, expires_* }
-  // (older builds nested them under `session` — both shapes are handled below).
-  // We save tokens and user info to local GetStorage.
+  // Step 2 — verify the code and store the session
   // ---------------------------------------------------------------------------
-  Future<void> login() async {
-    if (email.value.isEmpty || password.value.isEmpty) {
-      SnackbarUtils.showError('Please fill in all fields');
-      return;
-    }
-
-    if (!GetUtils.isEmail(email.value)) {
-      SnackbarUtils.showError('Please enter a valid email address');
+  Future<void> verifyCode({bool isSignup = false}) async {
+    final addr = email.value.trim();
+    final otp = code.value.trim();
+    if (otp.length < 4) {
+      SnackbarUtils.showError('Please enter the code from your email');
       return;
     }
 
@@ -175,79 +81,72 @@ class AuthController extends GetxController {
       isLoading.value = true;
 
       final response = await _api.post(
-        '/users/login/',
-        data: {'email': email.value, 'password': password.value},
+        '/users/verify-otp/',
+        data: {'email': addr, 'code': otp},
       );
-
-      final data = response.data as Map<String, dynamic>;
-      // The backend login response shape changed: access/refresh tokens used to
-      // be nested under a `session` object, but are now returned at the top
-      // level (e.g. { access_token, refresh_token, user, ... }). Accept both so
-      // the app keeps working across backend versions.
-      final session = _normalizeSession(data['session'] ?? data);
-
-      final accessToken = session['access_token'] as String?;
-      final refreshToken = session['refresh_token'] as String?;
-
+      final data = Map<String, dynamic>.from(response.data as Map);
+      final accessToken = data['access_token'] as String?;
+      final refreshToken = data['refresh_token'] as String?;
       if (accessToken == null || accessToken.isEmpty) {
-        // No token means either an unverified email or an unexpected response.
-        final serverMsg = data['message']?.toString().toLowerCase() ?? '';
-        SnackbarUtils.showError(
-          serverMsg.contains('verif')
-              ? 'Email not verified! Please check your email and click the verification link before signing in.'
-              : 'Login failed — no access token received.',
-        );
-        isLoading.value = false;
+        SnackbarUtils.showError('Sign-in failed — no access token received.');
         return;
       }
 
-      // Extract user info from the response
-      final userData = data['user'] as Map<String, dynamic>? ?? {};
-      final userId =
-          userData['id']?.toString() ??
-          session['user']?['id']?.toString() ??
-          '';
-      final userEmailStr =
-          userData['email']?.toString() ??
-          session['user']?['email']?.toString() ??
-          email.value;
-
-      // Extract name from user_metadata if available
-      final sessionUser = session['user'];
-      final metadata =
-          sessionUser is Map
-              ? sessionUser['user_metadata'] as Map<String, dynamic>?
-              : null;
-      final nameFromMeta =
-          metadata?['full_name'] ??
-          metadata?['name'] ??
-          metadata?['first_name'];
+      final user = Map<String, dynamic>.from((data['user'] as Map?) ?? {});
+      final userId = user['id']?.toString() ?? '';
+      final userEmailStr = user['email']?.toString() ?? addr;
+      final enteredName = fullName.value.trim();
 
       await AuthService.saveSession(
         accessToken: accessToken,
         refreshToken: refreshToken,
         userId: userId,
         email: userEmailStr,
-        fullName: nameFromMeta?.toString(),
-        userMetadata: metadata,
+        fullName: isSignup && enteredName.isNotEmpty ? enteredName : null,
+        userMetadata: null,
       );
 
-      updateUserData();
-      password.value = '';
-      isLoading.value = false;
-
-      // Reload wishlist now that user is authenticated
+      // Sign-up: save the name to the profile. Sign-in: load the saved name.
+      String? displayName = isSignup && enteredName.isNotEmpty ? enteredName : null;
       try {
-        final productController = Get.find<ProductController>();
-        productController.loadWishlist();
+        if (displayName != null) {
+          await _api.patch('/users/profile/', data: {'full_name': displayName});
+        } else {
+          final me = await _api.get('/users/me/');
+          final profile = (me.data as Map?)?['profile'];
+          final saved = profile is Map ? profile['full_name']?.toString() : null;
+          if (saved != null && saved.isNotEmpty) displayName = saved;
+        }
+      } catch (_) {
+        // Non-fatal: the session is valid even if the profile call fails.
+      }
+      if (displayName != null) {
+        await AuthService.saveSession(
+          accessToken: accessToken,
+          refreshToken: refreshToken,
+          userId: userId,
+          email: userEmailStr,
+          fullName: displayName,
+          userMetadata: {'full_name': displayName},
+        );
+      }
+
+      updateUserData();
+      code.value = '';
+      codeSent.value = false;
+      fullName.value = '';
+
+      try {
+        Get.find<ProductController>().loadWishlist();
       } catch (_) {}
 
-      SnackbarUtils.showSuccess('Welcome back! Login successful');
+      SnackbarUtils.showSuccess(isSignup ? 'Welcome to Be Smart!' : 'Welcome back!');
       Get.offAll(() => const HomeScreen());
     } on DioException catch (e) {
-      final msg = _extractErrorMessage(e, fallback: 'Login failed');
-      SnackbarUtils.showError(msg);
-    } catch (e) {
+      SnackbarUtils.showError(
+        _extractErrorMessage(e, fallback: 'The code is incorrect or expired'),
+      );
+    } catch (_) {
       SnackbarUtils.showError(
         'Something went wrong. Please try again or contact support.',
       );
@@ -257,22 +156,22 @@ class AuthController extends GetxController {
   }
 
   // ---------------------------------------------------------------------------
-  // Logout — POST /api/users/logout/
+  // Logout — revoke the refresh token server-side, then clear local session
   // ---------------------------------------------------------------------------
   Future<void> logout() async {
     try {
       isLoading.value = true;
-
-      try {
-        await _api.post('/users/logout/');
-      } catch (_) {}
-
+      final refresh = AuthService.getRefreshToken();
+      if (refresh != null && refresh.isNotEmpty) {
+        try {
+          await _api.post('/users/jwt/blacklist/', data: {'refresh': refresh});
+        } catch (_) {}
+      }
       await AuthService.clearSession();
-
       fullName.value = '';
       email.value = '';
-      password.value = '';
-      confirmPassword.value = '';
+      code.value = '';
+      codeSent.value = false;
       userName.value = '';
       userEmail.value = '';
     } catch (e) {
@@ -283,78 +182,8 @@ class AuthController extends GetxController {
     }
   }
 
-  // ---------------------------------------------------------------------------
-  // Check auth state (reads local storage — no network call)
-  // ---------------------------------------------------------------------------
-  bool isLoggedIn() {
-    return AuthService.isAuthenticated();
-  }
+  bool isLoggedIn() => AuthService.isAuthenticated();
 
-  // ---------------------------------------------------------------------------
-  // Forgot password — POST /api/users/password/reset/
-  // ---------------------------------------------------------------------------
-  Future<void> forgotPassword(String emailAddress) async {
-    if (emailAddress.isEmpty) {
-      SnackbarUtils.showError('Please enter your email address');
-      return;
-    }
-
-    if (!GetUtils.isEmail(emailAddress)) {
-      SnackbarUtils.showError('Please enter a valid email address');
-      return;
-    }
-
-    try {
-      isLoading.value = true;
-
-      await _api.post('/users/password/reset/', data: {'email': emailAddress});
-
-      SnackbarUtils.showSuccess(
-        'Password reset link sent! Please check your email (including spam folder).',
-      );
-    } on DioException catch (e) {
-      final msg = _extractErrorMessage(
-        e,
-        fallback: 'Failed to send reset link',
-      );
-      SnackbarUtils.showError(msg);
-    } catch (e) {
-      SnackbarUtils.showError('Failed to send reset link. Please try again.');
-    } finally {
-      isLoading.value = false;
-    }
-  }
-
-  // ---------------------------------------------------------------------------
-  // Change password — POST /api/users/password/change/
-  // ---------------------------------------------------------------------------
-  Future<void> updatePassword(String newPassword) async {
-    try {
-      isLoading.value = true;
-
-      await _api.post(
-        '/users/password/change/',
-        data: {'password': newPassword},
-      );
-
-      SnackbarUtils.showSuccess('Password updated successfully');
-      Get.offAll(() => const LoginScreen());
-    } on DioException catch (e) {
-      final msg = _extractErrorMessage(
-        e,
-        fallback: 'Failed to update password',
-      );
-      SnackbarUtils.showError(msg);
-    } catch (e) {
-      SnackbarUtils.showError('Failed to update password: ${e.toString()}');
-    } finally {
-      isLoading.value = false;
-    }
-  }
-
-  // ---------------------------------------------------------------------------
-  // Update local observable state from stored session
-  // ---------------------------------------------------------------------------
   void updateUserData() {
     if (AuthService.isAuthenticated()) {
       userEmail.value = AuthService.getUserEmail() ?? '';
@@ -363,26 +192,6 @@ class AuthController extends GetxController {
       userEmail.value = '';
       userName.value = '';
     }
-  }
-
-  // ---------------------------------------------------------------------------
-  // Helpers
-  // ---------------------------------------------------------------------------
-
-  Map<String, dynamic> _normalizeSession(dynamic raw) {
-    if (raw is Map) return Map<String, dynamic>.from(raw);
-
-    if (raw is List) {
-      final map = <String, dynamic>{};
-      for (final entry in raw) {
-        if (entry is List && entry.length >= 2) {
-          map[entry[0].toString()] = entry[1];
-        }
-      }
-      return map;
-    }
-
-    return {};
   }
 
   String _extractErrorMessage(DioException e, {required String fallback}) {
@@ -398,7 +207,6 @@ class AuthController extends GetxController {
         }
       } catch (_) {}
     }
-
     if (e.type == DioExceptionType.connectionTimeout ||
         e.type == DioExceptionType.receiveTimeout) {
       return 'Connection timed out. Please check your internet connection.';
@@ -406,7 +214,6 @@ class AuthController extends GetxController {
     if (e.type == DioExceptionType.connectionError) {
       return 'No internet connection. Please try again.';
     }
-
     return fallback;
   }
 
