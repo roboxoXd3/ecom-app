@@ -76,27 +76,8 @@ class AccountDeletionService {
     }
   }
 
-  /// Emails a one-time code to the signed-in user to confirm the deletion.
-  static Future<DeleteAccountResult> requestDeletionCode() async {
-    final email = AuthService.getUserEmail();
-    if (email == null || email.isEmpty) {
-      return DeleteAccountResult(success: false, message: 'Please log in again.', errorCode: 'not_authenticated');
-    }
-    try {
-      await _api.post('/users/request-otp/', data: {'email': email, 'purpose': 'login'});
-      return DeleteAccountResult(success: true, message: 'We sent a verification code to $email');
-    } catch (e) {
-      final body = _errorBody(e);
-      return DeleteAccountResult(
-        success: false,
-        message: body?['error']?.toString() ?? 'Could not send the code. Please try again.',
-        errorCode: 'code_not_sent',
-      );
-    }
-  }
-
-  /// POST /api/users/account/delete/ { code }
-  static Future<DeleteAccountResult> deleteAccount(String code) async {
+  /// POST /api/users/account/delete/ { password }
+  static Future<DeleteAccountResult> deleteAccount(String password) async {
     try {
       if (!AuthService.isAuthenticated()) {
         return DeleteAccountResult(
@@ -105,7 +86,7 @@ class AccountDeletionService {
           errorCode: 'not_authenticated',
         );
       }
-      final response = await _api.post('/users/account/delete/', data: {'code': code});
+      final response = await _api.post('/users/account/delete/', data: {'password': password});
       final data = Map<String, dynamic>.from(response.data as Map);
       if (data['success'] == true) {
         await AuthService.clearSession();
@@ -127,7 +108,9 @@ class AccountDeletionService {
       if (body != null) {
         return DeleteAccountResult(
           success: false,
-          message: body['message']?.toString() ?? 'Account deletion failed',
+          message: body['error'] == 'invalid_password'
+              ? 'Incorrect password. Please try again.'
+              : body['message']?.toString() ?? 'Account deletion failed',
           errorCode: body['error']?.toString() ?? 'deletion_failed',
           isVendor: body['error'] == 'vendor_active',
         );
